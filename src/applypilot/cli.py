@@ -617,13 +617,25 @@ def track(
 
 
 @app.command()
-def dashboard() -> None:
-    """Generate and open the HTML dashboard in your browser."""
+def dashboard(
+    serve: bool = typer.Option(False, "--serve", help="Run a read-only live dashboard on loopback."),
+    port: int = typer.Option(8765, "--port", min=1, max=65535),
+    allowed_host: str = typer.Option("", "--allowed-host", help="Exact Tailscale Serve hostname, if used."),
+) -> None:
+    """Open the dashboard or serve a read-only live view."""
     _bootstrap()
 
-    from applypilot.view import open_dashboard
+    if serve:
+        from applypilot.dashboard_server import serve_dashboard
 
-    open_dashboard()
+        try:
+            serve_dashboard(port, allowed_host)
+        except KeyboardInterrupt:
+            return
+    else:
+        from applypilot.view import open_dashboard
+
+        open_dashboard()
 
 
 # `applypilot human-review` was deleted in plan 5 of the apply UX overhaul.

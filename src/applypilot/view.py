@@ -13,11 +13,13 @@ Generates a self-contained HTML dashboard with:
 from __future__ import annotations
 
 import glob as _glob
+import json
 import os
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from rich.console import Console
 
@@ -401,16 +403,33 @@ def _build_tracking_html(row) -> str:
     return '<div class="tracking-info">' + "".join(parts) + "</div>"
 
 
-def generate_dashboard(output_path: str | None = None) -> str:
-    """Generate an HTML dashboard of all jobs with pipeline awareness.
+def _web_url(value: str | None) -> str:
+    try:
+        url = urlsplit(value or "")
+        if url.scheme in {"http", "https"} and url.hostname and not url.username:
+            return escape(value)
+    except ValueError:
+        pass
+    return ""
 
-    Args:
-        output_path: Where to write the HTML file. Defaults to ~/.applypilot/dashboard.html.
 
-    Returns:
-        Absolute path to the generated HTML file.
-    """
-    out = Path(output_path) if output_path else APP_DIR / "dashboard.html"
+def _run_status() -> str:
+    try:
+        run = json.loads((APP_DIR / "review-cycle.json").read_text(encoding="utf-8"))
+        status = {
+            "running": "Last reported stage",
+            "success": "Last cycle completed",
+            "failed": "Last cycle stopped",
+        }[run["status"]]
+        stamp = datetime.fromisoformat(run["updated_at"]).astimezone()
+        detail = f" · {run['stage']}" if run["status"] != "success" else ""
+        return escape(f"{status}{detail} · {stamp:%b %d, %H:%M %Z}")
+    except (OSError, ValueError, TypeError, KeyError):
+        return "No cycle recorded yet"
+
+
+def render_dashboard(*, live: bool = False) -> str:
+    """Render the current database, with fewer private details in live mode."""
     conn = get_connection()
 
     stats = get_stats(conn)
@@ -452,13 +471,9 @@ def generate_dashboard(output_path: str | None = None) -> str:
         ("Cover Letter", stats["with_cover_letter"],  "#06b6d4"),
         ("Applied",      stats["applied"],            "#10b981"),
     ]
-    funnel_max = max(f[1] for f in funnel) if funnel else 1
+    funnel_max = max(count for _, count, _ in funnel) or 1
 
-    score_dist: dict[int, int] = {}
-    for score, count in stats.get("score_distribution", []):
-        score_dist[score] = count
     scored_total = stats["scored"]
-    high_fit = sum(c for s, c in score_dist.items() if s >= 7)
 
     colors = {
         "RemoteOK": "#10b981", "WelcomeToTheJungle": "#f59e0b",
@@ -472,10 +487,10 @@ def generate_dashboard(output_path: str | None = None) -> str:
     for label, count, color in funnel:
         pct = (count / funnel_max * 100) if funnel_max else 0
         funnel_html += f"""
-        <div class="funnel-row" onclick="filterByFunnelStage('{label.lower().replace(' ', '_')}')" style="cursor:pointer">
+        <div class="funnel-row">
           <span class="funnel-label">{label}</span>
           <div class="funnel-bar-track">
-            <div class="funnel-bar-fill" style="width:{max(pct, 2)}%;background:{color}"></div>
+            <div class="funnel-bar-fill" style="width:{pct}%;background:{color}"></div>
           </div>
           <span class="funnel-count">{count:,}</span>
         </div>"""
@@ -486,12 +501,13 @@ def generate_dashboard(output_path: str | None = None) -> str:
         score = row["fit_score"]
         score_val = score if score is not None else 0
         title = escape(row["title"] or "Untitled")
-        url = escape(row["url"] or "")
+        url = _web_url(row["url"])
         salary = escape(row["salary"] or "")
         location = escape(row["location"] or "")
         site = escape(row["site"] or "")
         site_color = colors.get(row["site"] or "", "#6b7280")
-        apply_url = escape(row["application_url"] or "")
+        apply_url = _web_url(row["application_url"])
+        review_url = _web_url(row["needs_human_url"]) or apply_url or url
 
         stage_label, stage_bg, stage_fg = STAGE_META.get(stage, ("?", "#6b7280", "#e2e8f0"))
 
@@ -521,13 +537,21 @@ def generate_dashboard(output_path: str | None = None) -> str:
             pill_bg = "#10b981" if score >= 7 else ("#f59e0b" if score >= 5 else "#ef4444")
             score_html = f'<span class="score-pill" style="background:{pill_bg}">{score}</span>'
 
-        # Action links
         links = []
-        if apply_url:
-            links.append(f'<a href="{apply_url}" class="apply-link" target="_blank">Apply</a>')
-        if url:
-            links.append(f'<a href="{url}" class="view-link" target="_blank">View</a>')
+        primary_url = review_url if stage == "needs_human" else apply_url
+        if primary_url:
+            label = "Continue application" if stage == "needs_human" else "Open application"
+            links.append(f'<a href="{primary_url}" class="apply-link" target="_blank" rel="noopener noreferrer">{label} ↗</a>')
+        if url and url != primary_url:
+            links.append(f'<a href="{url}" class="view-link" target="_blank" rel="noopener noreferrer">View listing ↗</a>')
         footer_html = " ".join(links)
+        instructions = row["needs_human_instructions"] if stage == "needs_human" else None
+        handoff = f'<p class="handoff">{escape(instructions)}</p>' if instructions else ""
+        title_html = (
+            f'<a href="{url}" class="job-title" target="_blank" rel="noopener noreferrer">{title}</a>'
+            if url else f'<span class="job-title">{title}</span>'
+        )
+        company = escape(row["company"] or row["site"] or "Unknown employer")
 
         # Border color
         if stage == "needs_human":
@@ -551,17 +575,19 @@ def generate_dashboard(output_path: str | None = None) -> str:
 
         # New features: timeline, artifacts, tracking
         timeline_html = _build_timeline(row)
-        artifacts_html = _build_artifacts_html(row)
-        tracking_html = _build_tracking_html(row)
+        artifacts_html = "" if live else _build_artifacts_html(row)
+        tracking_html = "" if live else _build_tracking_html(row)
 
         job_cards += f"""
         <div class="job-card" data-tab="{tab}" data-stage="{stage}" data-score="{score_val}" data-site="{escape(row['site'] or '')}" style="border-left-color:{border_color}">
           <div class="card-header">
             {score_html}
             <span class="stage-badge" style="background:{stage_bg};color:{stage_fg}">{stage_label}</span>
-            <a href="{url}" class="job-title" target="_blank">{title}</a>
+            {title_html}
           </div>
+          <div class="employer">{company}</div>
           <div class="meta-row">{meta_html}</div>
+          {handoff}
           {f'<div class="keywords-row">{escape(keywords)}</div>' if keywords else ''}
           {f'<div class="reasoning-row">{escape(reasoning)}</div>' if reasoning else ''}
           {timeline_html}
@@ -569,28 +595,35 @@ def generate_dashboard(output_path: str | None = None) -> str:
           {artifacts_html}
           {f'<p class="desc-preview">{desc_preview}...</p>' if desc_preview else ''}
           {_expand_desc(full_desc_html, desc_len) if row["full_description"] else ""}
-          <div class="card-footer">{footer_html}</div>
+          {f'<div class="card-footer">{footer_html}</div>' if footer_html else ''}
         </div>"""
 
     # Stage filter buttons
     active_stages = ["needs_human", "blocked_auth", "blocked_technical", "enriched", "scored_high", "tailored", "cover_ready"]
-    stage_btns_html = '<button class="filter-btn active" onclick="filterStage(\'all\')">All</button>\n'
+    stage_btns_html = '<button class="filter-btn active" onclick="filterStage(\'all\', this)">All</button>\n'
     for s in active_stages:
         cnt = stage_counts.get(s, 0)
         if cnt > 0:
             label = STAGE_META[s][0]
-            stage_btns_html += f'          <button class="filter-btn" onclick="filterStage(\'{s}\')">{label} ({cnt})</button>\n'
+            stage_btns_html += f'          <button class="filter-btn" onclick="filterStage(\'{s}\', this)">{label} ({cnt})</button>\n'
 
-    html = _build_html(
+    return _build_html(
         stats=stats,
         scored_total=scored_total,
-        high_fit=high_fit,
         tab_counts=tab_counts,
         funnel_html=funnel_html,
         stage_btns_html=stage_btns_html,
         job_cards=job_cards,
+        review_count=stage_counts.get("needs_human", 0),
+        live=live,
     )
 
+
+
+def generate_dashboard(output_path: str | None = None) -> str:
+    """Write a portable, local dashboard snapshot."""
+    out = Path(output_path) if output_path else APP_DIR / "dashboard.html"
+    html = render_dashboard()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
 
@@ -611,11 +644,12 @@ def _expand_desc(full_desc_html: str, desc_len: int) -> str:
 def _build_html(
     stats: dict,
     scored_total: int,
-    high_fit: int,
     tab_counts: dict,
     funnel_html: str,
     stage_btns_html: str,
     job_cards: str,
+    review_count: int,
+    live: bool,
 ) -> str:
     total = stats["total"]
     return f"""<!DOCTYPE html>
@@ -644,7 +678,7 @@ def _build_html(
   .funnel-row:hover {{ background: #334155; }}
   .funnel-label {{ width: 7rem; font-size: 0.85rem; font-weight: 600; flex-shrink: 0; }}
   .funnel-bar-track {{ flex: 1; height: 18px; background: #334155; border-radius: 4px; overflow: hidden; }}
-  .funnel-bar-fill {{ height: 100%; border-radius: 4px; transition: width 0.3s; min-width: 2px; }}
+  .funnel-bar-fill {{ height: 100%; border-radius: 4px; transition: width 0.3s; }}
   .funnel-count {{ width: 4rem; font-size: 0.85rem; color: #94a3b8; text-align: right; font-weight: 600; }}
 
   /* Tabs */
@@ -740,114 +774,150 @@ def _build_html(
 
   .hidden {{ display: none !important; }}
 
-  @media (max-width: 768px) {{
-    .summary {{ grid-template-columns: repeat(2, 1fr); }}
-    .job-grid {{ grid-template-columns: 1fr; }}
-    body {{ padding: 1rem; }}
-    .tabs {{ flex-wrap: wrap; }}
+  :root {{ color-scheme: light; }}
+  body {{ background:#f6f7fb; color:#19243a; padding:0; }}
+  .workspace {{ width:min(1300px, 100%); margin:auto; padding:32px 38px 64px; }}
+  .masthead {{ display:flex; justify-content:space-between; align-items:center; gap:14px; margin-bottom:28px; }}
+  .brand {{ display:flex; align-items:center; gap:10px; font-size:1.12rem; font-weight:800; }}
+  .brand-mark {{ display:grid; place-items:center; width:34px; height:34px; border-radius:10px; background:#2649bd; color:white; }}
+  .snapshot {{ color:#54657c; font-size:.82rem; text-align:right; }}
+  .snapshot a {{ color:#2649bd; margin-left:.45rem; }}
+  .hero {{ background:#15274e; color:#fff; border-radius:20px; padding:32px; margin-bottom:20px; display:flex; gap:20px; justify-content:space-between; align-items:end; }}
+  .hero h1 {{ font-size:clamp(1.9rem,4vw,2.7rem); letter-spacing:-.045em; line-height:1.05; }}
+  .hero p {{ color:#ccd7ed; margin-top:.75rem; font-size:.95rem; }}
+  .run {{ background:#203961; padding:.75rem 1rem; border-radius:10px; color:#e2ebff; font-size:.83rem; }}
+  .summary {{ gap:12px; margin-bottom:20px; }}
+  .stat-card {{ background:#fff; border:1px solid #dde4ee; padding:16px; }}
+  .stat-card:first-child {{ background:#edf1ff; border-color:#cbd6fd; }}
+  .stat-num {{ color:#19243a; letter-spacing:-.05em; }}
+  .stat-label,.filter-label,.job-count,.reasoning-row,.desc-preview,.apply-detail {{ color:#52647b; }}
+  .tabs {{ gap:6px; flex-wrap:wrap; margin:0 0 14px; }}
+  .tab-btn,.tab-btn:first-child,.tab-btn:last-child {{ border:1px solid #dce4ef; background:#fff; color:#384860; border-radius:9px; padding:9px 13px; }}
+  .tab-count {{ background:#e9eef7; color:#405674; }}
+  .tab-btn:hover,.tab-btn.active {{ background:#2347b6; color:#fff; border-color:#2347b6; }}
+  .filters,.funnel {{ background:#fff; border:1px solid #dce4ef; }}
+  .filters {{ padding:12px; gap:7px; }}
+  .filter-btn,.search-input {{ background:#eff3f9; color:#304460; border:1px solid #dce4ef; min-height:36px; }}
+  .filter-btn:hover,.filter-btn.active {{ background:#dbe5ff; color:#183787; }}
+  .search-input {{ flex:1; min-width:145px; }}
+  .filter-sep {{ background:#dce4ef; }}
+  .job-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:start; }}
+  .job-card {{ background:white; border:1px solid #dce4ef; border-left-width:3px; border-radius:13px; padding:17px; min-width:0; overflow-wrap:anywhere; }}
+  .job-card:hover {{ transform:none; box-shadow:0 2px 8px #15274e0d; }}
+  .card-header {{ margin-bottom:.25rem; }}
+  .job-title {{ order:-1; flex:1 1 100%; font-size:1.12rem; color:#172744; }}
+  .job-title:hover,.expand-btn,.tracking-doc-link {{ color:#2148ad; }}
+  .employer {{ color:#52647b; font-size:.9rem; margin-bottom:.65rem; }}
+  .meta-tag,.meta-tag.location,.meta-tag.salary {{ background:#eff3f9; color:#425773; }}
+  .handoff {{ background:#fff5df; color:#745014; border-radius:8px; padding:.6rem .75rem; font-size:.85rem; margin:.65rem 0; }}
+  .apply-link,.view-link {{ display:inline-flex; align-items:center; min-height:40px; padding:.5rem .7rem; }}
+  .apply-link {{ background:#2347b6; color:#fff; border-color:#2347b6; }}
+  .apply-link:hover {{ background:#153687; }}
+  .view-link {{ color:#2347b6; border-color:#bac9ed; }}
+  .keywords-row {{ color:#117356; }}
+  .timeline,.tracking-info,.full-desc,.artifact-content {{ background:#eff3f9; color:#304460; }}
+  .resume-btn,.cover-btn,.log-btn {{ color:#24566d; }}
+  .funnel {{ margin-top:22px; padding:14px; }}
+  .funnel summary {{ cursor:pointer; font-weight:700; }}
+  .funnel-row {{ margin-top:.45rem; }}
+  .funnel-row:hover,.funnel-bar-track {{ background:#eff3f9; }}
+  .empty {{ border:1px dashed #becbde; border-radius:12px; padding:30px; color:#52647b; text-align:center; }}
+  :focus-visible {{ outline:3px solid #4272e0; outline-offset:3px; }}
+  @media (max-width:720px) {{
+    .workspace {{ padding:16px 14px 38px; }}
+    .masthead {{ margin-bottom:16px; }}
+    .hero {{ display:block; padding:20px; }}
+    .run {{ margin-top:14px; }}
+    .summary {{ grid-template-columns:repeat(2,1fr); }}
+    .job-grid {{ grid-template-columns:1fr; }}
+    .tab-btn,.filter-btn,.search-input {{ min-height:44px; }}
+    .filter-sep {{ display:none; }}
   }}
 </style>
 </head>
 <body>
 
-<h1>ApplyPilot Dashboard</h1>
-<p class="subtitle">{total:,} jobs &middot; {scored_total} scored &middot; {high_fit} strong matches (7+)</p>
-
-<div class="summary">
-  <div class="stat-card"><div class="stat-num" style="color:#e2e8f0">{total:,}</div><div class="stat-label">Total Jobs</div></div>
-  <div class="stat-card"><div class="stat-num" style="color:#3b82f6">{stats['with_description']:,}</div><div class="stat-label">Enriched</div></div>
-  <div class="stat-card"><div class="stat-num" style="color:#f59e0b">{scored_total:,}</div><div class="stat-label">Scored</div></div>
-  <div class="stat-card"><div class="stat-num" style="color:#10b981">{high_fit:,}</div><div class="stat-label">Strong Fit (7+)</div></div>
-</div>
-
-<div class="funnel">
-  <h3>Pipeline Funnel</h3>
-  {funnel_html}
-</div>
-
-<div class="tabs">
-  <button class="tab-btn active" onclick="switchTab('active')">Active Pipeline<span class="tab-count">{tab_counts['active']}</span></button>
-  <button class="tab-btn" onclick="switchTab('archive')">Archive<span class="tab-count">{tab_counts['archive']}</span></button>
-  <button class="tab-btn" onclick="switchTab('applied')">Applied<span class="tab-count">{tab_counts['applied']}</span></button>
-  <button class="tab-btn" onclick="switchTab('tracking')">Tracking<span class="tab-count">{tab_counts['tracking']}</span></button>
-</div>
+<main class="workspace">
+<header class="masthead">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">↗</span> ApplyPilot</div>
+  <div class="snapshot">{"Live dashboard · <a href='/'>Refresh</a>" if live else "Local snapshot"}<br>
+    {datetime.now(timezone.utc).astimezone():%b %d, %H:%M %Z}</div>
+</header>
+<section class="hero">
+  <div><h1>Application workspace</h1>
+  <p>Review prepared applications and follow employer responses.</p></div>
+  <div class="run">{_run_status()}</div>
+</section>
+<section class="summary" aria-label="Application counts">
+  <div class="stat-card"><div class="stat-num">{review_count:,}</div><div class="stat-label">Needs review</div></div>
+  <div class="stat-card"><div class="stat-num">{stats['tailored']:,}</div><div class="stat-label">CVs prepared</div></div>
+  <div class="stat-card"><div class="stat-num">{stats['applied']:,}</div><div class="stat-label">Applications recorded</div></div>
+  <div class="stat-card"><div class="stat-num">{scored_total:,}</div><div class="stat-label">Jobs scored</div></div>
+</section>
+<nav class="tabs" aria-label="Jobs">
+  <button class="tab-btn active" onclick="switchTab('review', this)">Review<span class="tab-count">{review_count}</span></button>
+  <button class="tab-btn" onclick="switchTab('active', this)">Pipeline<span class="tab-count">{tab_counts['active']}</span></button>
+  <button class="tab-btn" onclick="switchTab('applied', this)">Applied<span class="tab-count">{tab_counts['applied'] + tab_counts['tracking']}</span></button>
+  <button class="tab-btn" onclick="switchTab('tracking', this)">Tracking<span class="tab-count">{tab_counts['tracking']}</span></button>
+  <button class="tab-btn" onclick="switchTab('archive', this)">Archive<span class="tab-count">{tab_counts['archive']}</span></button>
+</nav>
 
 <div class="filters">
   <span class="filter-label">Stage:</span>
   {stage_btns_html}
   <div class="filter-sep"></div>
   <span class="filter-label">Score:</span>
-  <button class="filter-btn score-btn active" onclick="filterScore(0)">All</button>
-  <button class="filter-btn score-btn" onclick="filterScore(7)">7+</button>
-  <button class="filter-btn score-btn" onclick="filterScore(8)">8+</button>
-  <button class="filter-btn score-btn" onclick="filterScore(9)">9+</button>
+  <button class="filter-btn score-btn active" onclick="filterScore(0, this)">All</button>
+  <button class="filter-btn score-btn" onclick="filterScore(7, this)">7+</button>
+  <button class="filter-btn score-btn" onclick="filterScore(8, this)">8+</button>
+  <button class="filter-btn score-btn" onclick="filterScore(9, this)">9+</button>
   <div class="filter-sep"></div>
   <span class="filter-label">Search:</span>
-  <input type="text" class="search-input" placeholder="Filter by title, site, location..." oninput="filterText(this.value)">
+  <input type="text" class="search-input" aria-label="Search jobs" placeholder="Search jobs…" oninput="filterText(this.value)">
 </div>
 
-<div id="job-count" class="job-count"></div>
+<div id="job-count" class="job-count" aria-live="polite"></div>
+<div id="empty" class="empty hidden">No jobs match this view.</div>
 <div class="job-grid" id="job-grid">
 {job_cards}
 </div>
+<details class="funnel"><summary>Pipeline totals · {total:,} discovered</summary>{funnel_html}</details>
+</main>
 
 <script>
-let currentTab = 'active';
+let currentTab = 'review';
 let currentStage = 'all';
 let minScore = 0;
 let searchText = '';
 
-function switchTab(tab) {{
+function switchTab(tab, button) {{
   currentTab = tab;
   currentStage = 'all';
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  event.target.closest('.tab-btn').classList.add('active');
+  button.classList.add('active');
   document.querySelectorAll('.filters .filter-btn:not(.score-btn)').forEach((b, i) => {{
     b.classList.toggle('active', i === 0);
   }});
   applyFilters();
 }}
 
-function filterStage(stage) {{
+function filterStage(stage, button) {{
   currentStage = stage;
   document.querySelectorAll('.filters .filter-btn:not(.score-btn)').forEach(b => b.classList.remove('active'));
-  event.target.classList.add('active');
+  button.classList.add('active');
   applyFilters();
 }}
 
-function filterScore(min) {{
+function filterScore(min, button) {{
   minScore = min;
   document.querySelectorAll('.score-btn').forEach(b => b.classList.remove('active'));
-  event.target.classList.add('active');
+  button.classList.add('active');
   applyFilters();
 }}
 
 function filterText(text) {{
   searchText = text.toLowerCase();
   applyFilters();
-}}
-
-function filterByFunnelStage(funnelLabel) {{
-  const mapping = {{
-    'discovered': {{ tab: 'active', stage: 'discovered' }},
-    'enriched': {{ tab: 'active', stage: 'enriched' }},
-    'scored': {{ tab: 'active', stage: 'scored_high' }},
-    'tailored': {{ tab: 'active', stage: 'tailored' }},
-    'cover_letter': {{ tab: 'active', stage: 'cover_ready' }},
-    'applied': {{ tab: 'applied', stage: 'all' }},
-  }};
-  const m = mapping[funnelLabel];
-  if (m) {{
-    currentTab = m.tab;
-    currentStage = m.stage;
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.tab-btn').forEach(b => {{
-      if (b.textContent.toLowerCase().includes(currentTab === 'applied' ? 'applied' : (currentTab === 'archive' ? 'archive' : 'active'))) {{
-        b.classList.add('active');
-      }}
-    }});
-    applyFilters();
-  }}
 }}
 
 function applyFilters() {{
@@ -860,7 +930,9 @@ function applyFilters() {{
     const score = parseInt(card.dataset.score) || 0;
     const text = card.textContent.toLowerCase();
 
-    const tabMatch = tab === currentTab;
+    const tabMatch = currentTab === 'review' ? stage === 'needs_human'
+      : currentTab === 'applied' ? ['applied', 'tracking'].includes(tab)
+      : tab === currentTab;
     const stageMatch = currentStage === 'all' || stage === currentStage;
     const scoreMatch = minScore === 0 || score >= minScore;
     const textMatch = !searchText || text.includes(searchText);
@@ -872,6 +944,7 @@ function applyFilters() {{
       card.classList.add('hidden');
     }}
   }});
+  document.getElementById('empty').classList.toggle('hidden', shown > 0);
   document.getElementById('job-count').textContent = 'Showing ' + shown.toLocaleString() + ' of ' + total.toLocaleString() + ' jobs';
 }}
 

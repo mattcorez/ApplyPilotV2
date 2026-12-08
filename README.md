@@ -1,6 +1,6 @@
 <!-- logo here -->
 
-> **Current operating mode.** The apply command queues jobs for manual submission. Start with the [Mac runbook and engineering audit](docs/operations/engineering-audit.md) for LM Studio, scheduling, submission verification and privacy settings. Browser-agent documentation below describes the legacy implementation.
+> **Current operating mode.** The apply command queues jobs for manual submission. Start with the [Mac runbook and engineering audit](docs/operations/engineering-audit.md) for LM Studio, scheduling, submission verification and privacy settings. Browser-agent documentation below describes the legacy implementation. See [phone review and remote desktop](docs/operations/phone-review.md) for the live dashboard and handoff setup.
 > **⚠️ ApplyPilot** is the original open-source project, created by [Pickle-Pixel](https://github.com/Pickle-Pixel) and first published on GitHub on **February 17, 2026**. We are **not affiliated** with applypilot.app, useapplypilot.com, or any other product using the "ApplyPilot" name. These sites are **not associated with this project** and may misrepresent what they offer. If you're looking for the autonomous, open-source job application agent — you're in the right place.
 
 # ApplyPilot
