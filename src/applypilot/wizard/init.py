@@ -93,7 +93,6 @@ def _setup_profile() -> dict:
         "city": Prompt.ask("City"),
         "country": Prompt.ask("Country"),
         "linkedin_url": Prompt.ask("LinkedIn URL", default=""),
-        "password": Prompt.ask("Job site password (used for login walls during auto-apply)", password=True, default=""),
     }
 
     # -- Work Authorization --
@@ -225,35 +224,35 @@ def _setup_ai_features() -> None:
     """Ask about AI scoring/tailoring — optional LLM configuration."""
     console.print(Panel(
         "[bold]Step 4: AI Features (optional)[/bold]\n"
-        "An LLM powers job scoring, resume tailoring, and cover letters.\n"
+        "A model can score jobs and draft cover letters. CVs are tailored from your original bullets.\n"
         "Without this, you can still discover and enrich jobs."
     ))
 
-    if not Confirm.ask("Enable AI scoring and resume tailoring?", default=True):
+    if not Confirm.ask("Enable AI job scoring?", default=True):
         console.print("[dim]Discovery-only mode. You can configure AI later with [bold]applypilot init[/bold].[/dim]")
         return
 
-    console.print("Supported providers: [bold]Gemini[/bold] (recommended, free tier), OpenAI, local (Ollama/llama.cpp)")
+    console.print("Choose [bold]local[/bold] for LM Studio, or choose a hosted provider.")
     provider = Prompt.ask(
         "Provider",
         choices=["gemini", "openai", "local"],
-        default="gemini",
+        default="local",
     )
 
     env_lines = ["# ApplyPilot configuration", ""]
 
     if provider == "gemini":
         api_key = Prompt.ask("Gemini API key (from aistudio.google.com)")
-        model = Prompt.ask("Model", default="gemini-2.0-flash")
+        model = Prompt.ask("Model", default="gemini-3.5-flash-lite")
         env_lines.append(f"GEMINI_API_KEY={api_key}")
         env_lines.append(f"LLM_MODEL={model}")
     elif provider == "openai":
         api_key = Prompt.ask("OpenAI API key")
-        model = Prompt.ask("Model", default="gpt-4o-mini")
+        model = Prompt.ask("Model", default="gpt-6-luna")
         env_lines.append(f"OPENAI_API_KEY={api_key}")
         env_lines.append(f"LLM_MODEL={model}")
     elif provider == "local":
-        url = Prompt.ask("Local LLM endpoint URL", default="http://localhost:8080/v1")
+        url = Prompt.ask("Local LLM endpoint URL", default="http://127.0.0.1:1234/v1")
         model = Prompt.ask("Model name", default="local-model")
         env_lines.append(f"LLM_URL={url}")
         env_lines.append(f"LLM_MODEL={model}")
@@ -261,51 +260,6 @@ def _setup_ai_features() -> None:
     env_lines.append("")
     ENV_PATH.write_text("\n".join(env_lines), encoding="utf-8")
     console.print(f"[green]AI configuration saved to {ENV_PATH}[/green]")
-
-
-# ---------------------------------------------------------------------------
-# Auto-Apply
-# ---------------------------------------------------------------------------
-
-def _setup_auto_apply() -> None:
-    """Configure autonomous job application (requires Claude Code CLI)."""
-    console.print(Panel(
-        "[bold]Step 5: Auto-Apply (optional)[/bold]\n"
-        "ApplyPilot can autonomously fill and submit job applications\n"
-        "using Claude Code as the browser agent."
-    ))
-
-    if not Confirm.ask("Enable autonomous job applications?", default=True):
-        console.print("[dim]You can apply manually using the tailored resumes ApplyPilot generates.[/dim]")
-        return
-
-    # Check for Claude Code CLI
-    if shutil.which("claude"):
-        console.print("[green]Claude Code CLI detected.[/green]")
-    else:
-        console.print(
-            "[yellow]Claude Code CLI not found on PATH.[/yellow]\n"
-            "Install it from: [bold]https://claude.ai/code[/bold]\n"
-            "Auto-apply won't work until Claude Code is installed."
-        )
-
-    # Optional: CapSolver for CAPTCHAs
-    console.print("\n[dim]Some job sites use CAPTCHAs. CapSolver can handle them automatically.[/dim]")
-    if Confirm.ask("Configure CapSolver API key? (optional)", default=False):
-        capsolver_key = Prompt.ask("CapSolver API key")
-        # Append to existing .env or create
-        if ENV_PATH.exists():
-            existing = ENV_PATH.read_text(encoding="utf-8")
-            if "CAPSOLVER_API_KEY" not in existing:
-                ENV_PATH.write_text(
-                    existing.rstrip() + f"\nCAPSOLVER_API_KEY={capsolver_key}\n",
-                    encoding="utf-8",
-                )
-        else:
-            ENV_PATH.write_text(f"# ApplyPilot configuration\nCAPSOLVER_API_KEY={capsolver_key}\n", encoding="utf-8")
-        console.print("[green]CapSolver key saved.[/green]")
-    else:
-        console.print("[dim]Skipped. Add CAPSOLVER_API_KEY to .env later if needed.[/dim]")
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +276,7 @@ _OPTIONAL_FILE_KEYS = [
 def _setup_optional_files(profile: dict) -> None:
     """Optionally copy documents into ~/.applypilot/files/ and record paths in profile."""
     console.print(Panel(
-        "[bold]Step 6: Optional Documents (skip if not needed)[/bold]\n"
+        "[bold]Step 5: Optional Documents (skip if not needed)[/bold]\n"
         "Profile photo, ID, passport, certificates — some applications ask for these.\n"
         "Files are copied to [cyan]~/.applypilot/files/[/cyan] for use by the apply agent."
     ))
@@ -411,11 +365,7 @@ def run_wizard() -> None:
     _setup_ai_features()
     console.print()
 
-    # Step 5: Auto-apply (Claude Code detection)
-    _setup_auto_apply()
-    console.print()
-
-    # Step 6: Optional documents (profile photo, ID, certs)
+    # Step 5: Optional documents (profile photo, ID, certs)
     _setup_optional_files(profile)
     console.print()
 

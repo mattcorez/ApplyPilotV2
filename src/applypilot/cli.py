@@ -211,7 +211,7 @@ def apply(
     gen: bool = typer.Option(False, "--gen", help="Generate prompt file for manual debugging instead of running."),
     location: Optional[list[str]] = typer.Option(None, "--location", help="Accept locations containing this text. Repeatable."),
     exclude_company: Optional[list[str]] = typer.Option(None, "--exclude-company", help="Exclude this exact company name. Repeatable."),
-    prefill: Optional[str] = typer.Option(None, "--prefill", help="Fill a queued job on a permitted Greenhouse board."),
+    prefill: Optional[str] = typer.Option(None, "--prefill", help="Fill a queued job on a permitted board."),
     prefill_next: bool = typer.Option(False, "--prefill-next", help="Fill the highest-scoring queued job on a permitted board."),
     open_review: Optional[str] = typer.Option(None, "--open-review", help="Open this queued job URL in an isolated Chrome profile."),
     receipt: Optional[str] = typer.Option(None, "--receipt", help="Receipt ID or short confirmation note for --mark-applied."),
@@ -246,14 +246,20 @@ def apply(
             console.print("Use one prefill option from an interactive Terminal.")
             raise typer.Exit(code=2)
         try:
-            with prefill_review(get_connection(), prefill, doc_format) as filled:
+            with prefill_review(get_connection(), prefill, doc_format) as (job_url, filled):
                 if filled:
                     console.print(f"Prepared {', '.join(filled)}. Verify every field and that the CV is attached.")
                 else:
                     console.print("Could not verify the prefilled fields. Check the open browser or use --open-review.")
                 console.print("Complete screening and verification in Chrome. Submit there after reviewing the form.")
                 try:
-                    input("Press Enter here when you are done with this window. ")
+                    receipt_note = input("After submitting, enter the receipt ID or a short confirmation note. "
+                                         "Press Enter without a note to keep this job in review. ").strip()
+                    if receipt_note:
+                        from applypilot.apply.launcher import mark_job
+
+                        mark_job(job_url, "applied", reason=receipt_note[:200])
+                        console.print("Recorded as applied.")
                 except (EOFError, KeyboardInterrupt):
                     pass
         except (OSError, ValueError, BrowserError) as exc:
@@ -640,6 +646,20 @@ def track(
     )
 
     if result.get("errors", 0) > 0:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def doctor() -> None:
+    """Check your CV, profile, model server, and browser."""
+    from applypilot.doctor import check_setup
+
+    checks = check_setup()
+    table = Table("Status", "Component", "Details", title="ApplyPilot setup")
+    for status, component, detail in checks:
+        table.add_row(status, component, detail)
+    console.print(table)
+    if any(status == "Fix" for status, _, _ in checks):
         raise typer.Exit(code=1)
 
 

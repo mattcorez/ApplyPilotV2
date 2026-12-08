@@ -68,33 +68,36 @@ remote-control endpoints.
 
 [Private Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve)
 
-## Prefill a permitted Greenhouse application
+## Prefill a permitted employer application
 
-For a Greenhouse board where you have permission to automate filling, add its
-board slug to the following setting in `~/.applypilot/.env`. The board slug is
-the segment immediately before `/jobs/` in the external application URL.
-Separate multiple slugs with commas.
+Run `.venv/bin/applypilot doctor` first to check your profile, plain-text
+CV, LM Studio model and Chrome installation.
+
+For an employer board where you have permission to automate form filling,
+add the appropriate variable to `~/.applypilot/.env`. The slug is the
+employer segment in the hosted application URL. Separate multiple slugs
+for the same provider with commas.
 
 ```dotenv
-APPLYPILOT_PREFILL_GREENHOUSE_BOARDS=your-permitted-board
+APPLYPILOT_PREFILL_GREENHOUSE_BOARDS=permitted-greenhouse-board
+APPLYPILOT_PREFILL_LEVER_BOARDS=permitted-lever-board
+APPLYPILOT_PREFILL_ASHBY_BOARDS=permitted-ashby-board
 ```
 
-With Google Chrome installed, start the highest-scored eligible review from
-an interactive Mac Terminal:
+With Chrome installed, open the highest-scored eligible review:
 
 ```bash
 .venv/bin/applypilot apply --prefill-next
 ```
 
-Use `--prefill 'QUEUED_JOB_URL'` instead to select a specific job. The action
-runs in a temporary Chrome profile and fills recognized empty name, email
-and phone fields. It selects the existing tailored CV when it finds the
-supported file input. Check the attachment before submitting. Confirm the
-first and last names on the form, especially for compound names. Existing
-answers, short-form questions and other fields stay available for you to
-review. If the form is unsupported or verification stops the fill, complete
-it manually. Press Enter in Terminal only after finishing that window.
+Use `--prefill 'QUEUED_JOB_URL'` to select a specific job. The temporary
+Chrome profile fills recognized empty name, email and phone fields and
+selects the tailored CV when it finds the supported file input. Check the
+name and confirm the attachment. Review existing answers and complete
+screening questions, consent fields and identity challenges yourself.
+An unsupported form stays available for manual completion.
 
-Keep the Mac awake and use Chrome Remote Desktop if you want to continue
-from your phone. Use the existing `apply --mark-applied` command after
-receiving a receipt. This workflow has no automatic submit action.
+You can finish from your phone using Chrome Remote Desktop. After pressing
+Submit in the employer's form and seeing confirmation, enter a receipt
+ID or short note in the Terminal to record the application and close the
+window. Leave the note blank to keep the job in review.
