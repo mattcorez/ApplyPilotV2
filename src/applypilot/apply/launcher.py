@@ -805,18 +805,12 @@ def _start_worker_listener(worker_id: int, no_hitl: bool = False) -> int:
                 self.wfile.write(str(e).encode())
 
         def _handle_accounts_list(self):
-            """List all rows in the accounts table for the credentials editor.
-
-            Returns full rows including passwords — the page is on
-            chrome-extension://{id} which is already a trusted origin for
-            this user. The UI hides passwords by default with a
-            click-to-reveal toggle.
-            """
+            """List account metadata without sending passwords to browsers."""
             try:
                 from applypilot.database import get_connection
                 conn = get_connection()
                 rows = conn.execute(
-                    "SELECT id, site, domain, email, password, "
+                    "SELECT id, site, domain, email, "
                     "       created_at, job_url, notes "
                     "FROM accounts ORDER BY created_at DESC"
                 ).fetchall()
@@ -1376,12 +1370,6 @@ def _make_mcp_config(cdp_port: int, worker_id: int = 0) -> dict:
                     f"--user-agent={_get_real_user_agent()}",
                 ],
             },
-            "gmail": {
-                "command": "npx",
-                # Pinned: this package holds the Gmail OAuth tokens. 1.1.11
-                # verified byte-identical to the registry tarball 2026-06-10.
-                "args": ["-y", "@gongrzhe/server-gmail-autoauth-mcp@1.1.11"],
-            },
         }
     }
 
@@ -1854,6 +1842,7 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
     if target:
         transition_state(conn, url, target,
             reason=f"manually marked {status} via CLI",
+            metadata={"operator_receipt": reason} if status == "applied" and reason else None,
             force=True)
     else:
         logger.warning("mark_job: unknown status %r, no state transition emitted", status)
@@ -1991,17 +1980,10 @@ def run_job(job: dict, port: int, worker_id: int = 0,
     if not skip_tab_reset:
         _reset_browser_tabs(port)
 
-    # Hard dry-run gate: install a CDP-side script that blocks form
-    # submits and clicks on submit-style buttons. Belt to the prompt's
-    # suspenders — even if the model ignores the prompt instruction
-    # (Haiku has done this), the click never reaches a handler.
     if dry_run:
-        try:
-            from applypilot.apply.chrome import inject_dry_run_gate
-            inject_dry_run_gate(port)
-        except Exception:
-            logger.debug("dry_run gate injection failed; falling back to prompt-only",
-                         exc_info=True)
+        from applypilot.apply.chrome import inject_dry_run_gate
+        if not inject_dry_run_gate(port):
+            raise RuntimeError("Browser dry-run guard did not install")
 
     # Wipe stale resume / cover-letter / MCP-config copies from the previous
     # job BEFORE build_prompt writes the fresh files. Earlier this wipe sat

@@ -8,7 +8,6 @@ from the text output.
 """
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -57,7 +56,8 @@ async def _create_mcp_client():
         # release (age + tarball diff). See launcher._gmail_mcp pin note.
         args=["-y", "@gongrzhe/server-gmail-autoauth-mcp@1.1.11"],
         env={
-            **os.environ,
+            **{key: os.environ[key] for key in ("PATH", "HOME", "USER", "TMPDIR", "SystemRoot", "APPDATA")
+               if key in os.environ},
             "GMAIL_MCP_DIR": str(GMAIL_MCP_DIR),
         },
     )
@@ -67,7 +67,7 @@ async def _create_mcp_client():
 
 async def _call_tool_raw(session, tool_name: str, arguments: dict) -> str:
     """Call an MCP tool and return the raw text response."""
-    log.debug("MCP call: %s(%s)", tool_name, json.dumps(arguments)[:200])
+    log.debug("MCP call: %s", tool_name)
     result = await asyncio.wait_for(
         session.call_tool(tool_name, arguments=arguments),
         timeout=120,
@@ -77,7 +77,7 @@ async def _call_tool_raw(session, tool_name: str, arguments: dict) -> str:
         if hasattr(block, "text"):
             parts.append(block.text)
     text = "\n".join(parts)
-    log.debug("MCP response (%s): %s", tool_name, text[:300])
+    log.debug("MCP response received (%s)", tool_name)
     return text
 
 

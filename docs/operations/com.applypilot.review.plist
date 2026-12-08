@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.applypilot.review</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/ABSOLUTE/PATH/ApplyPilotV2/.venv/bin/python</string>
+        <string>/ABSOLUTE/PATH/ApplyPilotV2/scripts/scheduled_review.py</string>
+        <string>--source</string>
+        <string>greenhouse</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/ABSOLUTE/PATH/ApplyPilotV2</string>
+    <key>StartInterval</key>
+    <integer>10800</integer>
+    <key>StandardOutPath</key>
+    <string>/ABSOLUTE/PATH/.applypilot/scheduled-review.log</string>
+    <key>StandardErrorPath</key>
+    <string>/ABSOLUTE/PATH/.applypilot/scheduled-review-error.log</string>
+</dict>
+</plist>

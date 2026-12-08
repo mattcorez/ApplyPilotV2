@@ -300,7 +300,9 @@ def match_email_to_job(email: dict, applied_jobs: list[dict]) -> dict | None:
                 score += 35
                 signals.append(f"subject_company:{subject_company_raw}")
 
-        # Track best match
+        # An equal-strength match is ambiguous and must not update either job.
+        if score >= 40 and score == best_score:
+            best_match = None
         if score >= 40 and score > best_score:
             best_score = score
             best_match = {

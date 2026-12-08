@@ -42,6 +42,7 @@ STAGE_META = {
     "blocked_auth":         ("Auth Barrier",      "#f59e0b", "#fef3c7"),
     "blocked_technical":    ("Technical Issue",   "#f97316", "#ffedd5"),
     "archived_ineligible":  ("Ineligible",        "#6b7280", "#e5e7eb"),
+    "ineligible_location":  ("Location Ineligible", "#6b7280", "#e5e7eb"),
     "non_us_only":          ("Non-US Only",       "#6b7280", "#e5e7eb"),
     "archived_expired":     ("Expired",           "#6b7280", "#e5e7eb"),
     "archived_platform":    ("Platform Blocked",  "#ef4444", "#fecaca"),
@@ -132,8 +133,9 @@ def _classify_job(row) -> tuple[str, str]:
 
     # Eligibility gate: non-US-only roles are terminal-archived by the
     # scorer — never show them as actionable, regardless of fit_score.
-    if _safe_get(row, "eligibility") == "non_us_only":
-        return "non_us_only", "archive"
+    eligibility = _safe_get(row, "eligibility")
+    if eligibility in {"non_us_only", "ineligible_location"}:
+        return eligibility, "archive"
 
     # Pre-apply pipeline stages (no category set)
     if row["cover_letter_path"] and not row["apply_error"]:

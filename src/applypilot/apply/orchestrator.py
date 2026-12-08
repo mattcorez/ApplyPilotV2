@@ -74,7 +74,6 @@ from applypilot.apply.result_handlers import (
 from applypilot.database import (
     commit_with_retry,
     get_connection,
-    transition_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -579,7 +578,7 @@ def _prompt_user_for_qa(console: Console, worker_id: int,
 # Main entry point (called from cli.py)
 # ---------------------------------------------------------------------------
 
-def main(limit: int = 1, target_url: str | None = None,
+def _legacy_browser_main(limit: int = 1, target_url: str | None = None,
          min_score: int | None = None, max_score: int | None = None,
          max_age_days: int | None = None,
          headless: bool = False, model: str = "sonnet",
@@ -615,36 +614,6 @@ def main(limit: int = 1, target_url: str | None = None,
     config.ensure_dirs()
     console = Console()
     _prev_focus_mode: str | None = None  # set before workers start; restored in finally
-
-    # Re-queue any jobs stuck in needs_human from a previous session.
-    # Their Chrome windows are gone (killed by _kill_on_port() when workers start),
-    # so reset them to NULL so they get picked up as normal jobs.
-    _boot_conn = get_connection()
-    # P0.5 leak (d) from decision #31: pull URLs first, then bulk-update,
-    # then emit per-row state transitions back to ready_to_apply.
-    _nh_urls = [r[0] for r in _boot_conn.execute(
-        "SELECT url FROM jobs WHERE apply_status='needs_human'"
-    ).fetchall()]
-    _nh_count = len(_nh_urls)
-    if _nh_count > 0:
-        _boot_conn.execute(
-            "UPDATE jobs SET apply_status=NULL, apply_category=NULL, "
-            "needs_human_reason=NULL, needs_human_url=NULL, "
-            "needs_human_instructions=NULL WHERE apply_status='needs_human'"
-        )
-        for _nh_url in _nh_urls:
-            try:
-                transition_state(
-                    _boot_conn, _nh_url, "ready_to_apply",
-                    reason="startup re-queue from needs_human",
-                    force=True,
-                )
-            except Exception:
-                logger.debug("startup re-queue transition failed for %s",
-                             _nh_url[:60], exc_info=True)
-        commit_with_retry(_boot_conn)
-        console.print(f"[yellow]Re-queued {_nh_count} needs_human job(s) from previous session[/yellow]")
-        logger.info("Startup: re-queued %d needs_human jobs from previous session", _nh_count)
 
     if continuous:
         effective_limit = 0
@@ -804,3 +773,19 @@ def main(limit: int = 1, target_url: str | None = None,
         stop_health_checks()
         kill_all_chrome()
         restore_focus_mode(_prev_focus_mode)
+
+
+def main(limit: int = 10, target_url: str | None = None,
+         min_score: int | None = None, max_score: int | None = None,
+         max_age_days: int | None = None, dry_run: bool = False, **kwargs) -> None:
+    """Prepare a bounded manual review batch without starting browser workers."""
+    from applypilot.apply.review import prepare_review
+
+    rows = prepare_review(
+        get_connection(), dry_run=dry_run, limit=limit,
+        min_score=config.DEFAULTS["min_score"] if min_score is None else min_score,
+        max_score=max_score,
+        max_age_days=config.DEFAULTS["max_job_age_days"] if max_age_days is None else max_age_days,
+        target_url=target_url,
+    )
+    logger.info("%d application(s) selected for manual review (dry run=%s)", len(rows), dry_run)

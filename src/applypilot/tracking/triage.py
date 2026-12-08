@@ -209,6 +209,10 @@ def triage_email(email: dict) -> TriageResult:
     # Combine subject + snippet for pattern matching
     text = f"{subject} {snippet}"
 
+    if re.search(r"\b(one[- ]time (?:code|password|passcode)|verification code|login code|password reset)\b",
+                 text, re.IGNORECASE):
+        return TriageResult(classification="noise", confidence=1.0, reason="account verification")
+
     # --- Priority 1: LLM-required (interviews, offers, assessments) ---
     if _matches_any(subject, LLM_REQUIRED_SUBJECT_PATTERNS):
         return TriageResult(

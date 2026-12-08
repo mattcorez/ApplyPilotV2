@@ -60,7 +60,7 @@ STAGE_META: dict[str, dict] = {
     "discover": {"desc": "Job discovery (JobSpy + Workday + smart extract + HN)"},
     "enrich":   {"desc": "Detail enrichment (full descriptions + apply URLs)"},
     "score":    {"desc": "LLM scoring (fit 1-10)"},
-    "tailor":   {"desc": "Resume tailoring (LLM + validation)"},
+    "tailor":   {"desc": "Resume tailoring (master bullet ranking)"},
     "cover":    {"desc": "Cover letter generation"},
     "pdf":      {"desc": "PDF conversion (tailored resumes + cover letters)"},
 }
@@ -281,14 +281,16 @@ def _run_enrich(workers: int = 1) -> dict:
         return {"status": f"error: {e}"}
 
 
-def _run_score(workers: int = 1, max_age_days: int | None = None) -> dict:
+def _run_score(workers: int = 1, max_age_days: int | None = None, limit: int = 0) -> dict:
     """Stage: LLM scoring — assign fit scores 1-10."""
     from applypilot.config import DEFAULTS
     if max_age_days is None:
         max_age_days = DEFAULTS["max_job_age_days"]
     try:
         from applypilot.scoring.scorer import run_scoring
-        run_scoring(workers=workers, max_age_days=max_age_days)
+        stats = run_scoring(workers=workers, max_age_days=max_age_days, limit=limit)
+        if stats["errors"]:
+            return {"status": "partial" if stats["scored"] else "error: all score requests failed"}
         return {"status": "ok"}
     except Exception as e:
         log.exception("Scoring failed: %s", e)
@@ -579,6 +581,7 @@ def _run_sequential(
     workers: int = 1,
     sources: list[str] | None = None,
     doc_format: str = "docx",
+    score_limit: int = 0,
 ) -> dict:
     """Execute stages one at a time (original behavior)."""
     results: list[dict] = []
@@ -604,6 +607,8 @@ def _run_sequential(
                 kwargs["limit"] = limit
             if name in ("discover", "enrich", "score", "tailor", "cover"):
                 kwargs["workers"] = workers
+            if name == "score" and score_limit:
+                kwargs["limit"] = score_limit
             if name == "discover" and sources is not None:
                 kwargs["sources"] = sources
             if name in ("score", "tailor", "cover"):
@@ -714,6 +719,7 @@ def run_pipeline(
     workers: int = 1,
     sources: list[str] | None = None,
     doc_format: str = "docx",
+    score_limit: int = 0,
 ) -> dict:
     """Run pipeline stages.
 
@@ -737,6 +743,9 @@ def run_pipeline(
         min_score = DEFAULTS["min_score"]
     if max_age_days is None:
         max_age_days = DEFAULTS["max_job_age_days"]
+
+    if score_limit < 0 or (stream and score_limit):
+        raise ValueError("A score limit requires sequential mode and a nonnegative value")
 
     # Bootstrap
     load_env()
@@ -790,7 +799,7 @@ def run_pipeline(
             result = _run_sequential(ordered, min_score,
                                      max_age_days=max_age_days,
                                      limit=effective_limit, workers=workers,
-                                     sources=sources, doc_format=doc_format)
+                                     sources=sources, doc_format=doc_format, score_limit=score_limit)
     finally:
         # Always remove file handler, even on crash
         if file_handler:

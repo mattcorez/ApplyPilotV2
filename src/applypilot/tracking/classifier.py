@@ -69,6 +69,7 @@ def classify_email(email: dict) -> dict:
         ],
         temperature=0.0,
         max_tokens=2048,
+        allow_cloud=False,
     )
 
     return _parse_response(response)

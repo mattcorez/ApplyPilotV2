@@ -1,13 +1,4 @@
-"""Resume tailoring: LLM-powered ATS-optimized resume generation per job.
-
-THIS IS THE HEAVIEST REFACTOR. Every piece of personal data -- name, email, phone,
-skills, companies, projects, school -- is loaded at runtime from the user's profile.
-Zero hardcoded personal information.
-
-The LLM returns structured JSON, code assembles the final text. Header (name, contact)
-is always code-injected, never LLM-generated. Each retry starts a fresh conversation
-to avoid apologetic spirals.
-"""
+"""Fact-preserving resume tailoring and batch document generation."""
 
 import hashlib
 import json
@@ -17,13 +8,13 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from itertools import groupby
 
 from applypilot.config import RESUME_PATH, TAILORED_DIR, load_profile
 from applypilot.database import get_connection, get_jobs_by_stage, transition_state, write_with_retry
 from applypilot.llm import get_client
 from applypilot.scoring.validator import (
     sanitize_text,
-    validate_json_fields,
 )
 
 log = logging.getLogger(__name__)
@@ -375,109 +366,27 @@ def judge_tailored_resume(
 def tailor_resume(
     resume_text: str, job: dict, profile: dict, max_retries: int = 2
 ) -> tuple[str, dict]:
-    """Generate a tailored resume via JSON output + fresh context on each retry.
-
-    Key design choices:
-    - LLM returns structured JSON, code assembles the text (no header leaks)
-    - Each retry starts a FRESH conversation (no apologetic spiral)
-    - Issues from previous attempts are noted in the system prompt
-    - Em dashes and smart quotes are auto-fixed, not rejected
-    - First attempt skips LLM judge if programmatic validation passes clean
-    - Final attempt accepts validation-passing resumes even if judge disagrees
-
-    Args:
-        resume_text: Base resume text.
-        job: Job dict with title, site, location, full_description.
-        profile: User profile dict.
-        max_retries: Maximum retry attempts.
-
-    Returns:
-        (tailored_text, report) where report contains validation details.
-    """
-    company = display_company(job)
-    job_text = (
-        f"TITLE: {job['title']}\n"
-        f"COMPANY: {company or 'unknown (aggregator listing; employer may be named in the description)'}\n"
-        f"LOCATION: {job.get('location', 'N/A')}\n\n"
-        f"DESCRIPTION:\n{(job.get('full_description') or '')[:6000]}"
-    )
-
-    report: dict = {"attempts": 0, "validator": None, "judge": None, "status": "pending"}
-    avoid_notes: list[str] = []
-    tailored = ""
-    client = get_client(quality=True)
-    tailor_prompt_base = _build_tailor_prompt(profile)
-
-    for attempt in range(max_retries + 1):
-        report["attempts"] = attempt + 1
-
-        # Fresh conversation every attempt
-        prompt = tailor_prompt_base
-        if avoid_notes:
-            prompt += "\n\n## AVOID THESE ISSUES (from previous attempt):\n" + "\n".join(
-                f"- {n}" for n in avoid_notes[-5:]
+    """Rank existing bullets within each entry, preserving every source claim."""
+    job_text = f"{job.get('title', '')} {job.get('full_description') or ''}"
+    terms = set(re.findall(r"[\w+#.]{3,}", job_text.casefold()))
+    lines = []
+    for is_bullet, group in groupby(
+        resume_text.splitlines(), key=lambda line: bool(re.match(r"^\s*[-*•]\s+", line)),
+    ):
+        if is_bullet:
+            group = sorted(
+                group, reverse=True,
+                key=lambda line: len(terms.intersection(re.findall(r"[\w+#.]{3,}", line.casefold()))),
             )
+        lines.extend(group)
 
-        messages = [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": f"ORIGINAL RESUME:\n{resume_text}\n\n---\n\nTARGET JOB:\n{job_text}\n\nReturn the JSON:"},
-        ]
-
-        raw = client.chat(messages, max_tokens=16384, temperature=0.4)
-
-        # Parse JSON from response
-        try:
-            data = extract_json(raw)
-        except ValueError:
-            avoid_notes.append("Output was not valid JSON. Return ONLY a JSON object, nothing else.")
-            continue
-
-        # Layer 1: Validate JSON fields
-        validation = validate_json_fields(data, profile)
-        report["validator"] = validation
-
-        if not validation["passed"]:
-            avoid_notes.extend(validation["errors"])
-            if attempt < max_retries:
-                continue
-            # Last attempt -- assemble whatever we got
-            tailored = assemble_resume_text(data, profile)
-            report["status"] = "failed_validation"
-            return tailored, report
-
-        # Assemble text (header injected by code, em dashes auto-fixed)
-        tailored = assemble_resume_text(data, profile)
-
-        # Layer 2: LLM judge — skip on first clean pass to save an LLM call
-        is_clean = not validation.get("warnings")
-        is_last = attempt >= max_retries
-
-        if attempt == 0 and is_clean:
-            # First attempt with zero warnings — trust programmatic validation
-            log.debug("Skipping judge on clean first attempt for %s", job.get("title", "")[:40])
-            report["judge"] = {"passed": True, "verdict": "SKIP", "issues": "none", "raw": "skipped (clean first pass)"}
-            report["status"] = "approved"
-            return tailored, report
-
-        judge = judge_tailored_resume(resume_text, tailored, job.get("title", ""), profile)
-        report["judge"] = judge
-
-        if not judge["passed"]:
-            avoid_notes.append(f"Judge rejected: {judge['issues']}")
-            if is_last:
-                # Final attempt: accept if validation passed (judge is advisory)
-                log.warning("Judge failed on final attempt for %s, accepting anyway (validation passed)",
-                           job.get("title", "")[:40])
-                report["status"] = "approved"
-                return tailored, report
-            continue
-
-        # Both passed
-        report["status"] = "approved"
-        return tailored, report
-
-    report["status"] = "exhausted_retries"
-    return tailored, report
+    report = {
+        "status": "approved" if resume_text.strip() else "failed_validation",
+        "method": "master_bullet_order",
+        "master_resume_sha256": hashlib.sha256(resume_text.encode("utf-8")).hexdigest(),
+        "attempts": 1,
+    }
+    return "\n".join(lines), report
 
 
 # ── Batch Entry Point ────────────────────────────────────────────────────

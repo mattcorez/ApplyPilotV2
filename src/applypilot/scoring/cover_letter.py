@@ -161,7 +161,7 @@ def generate_cover_letter(
             )},
         ]
 
-        letter = client.chat(messages, max_tokens=8192, temperature=0.7)
+        letter = client.chat(messages, max_tokens=1536, temperature=0.7)
         letter = sanitize_text(letter)  # auto-fix em dashes, smart quotes
 
         validation = validate_cover_letter(letter)

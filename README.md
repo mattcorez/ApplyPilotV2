@@ -1,5 +1,6 @@
 <!-- logo here -->
 
+> **Current operating mode.** The apply command queues jobs for manual submission. Start with the [Mac runbook and engineering audit](docs/operations/engineering-audit.md) for LM Studio, scheduling, submission verification and privacy settings. Browser-agent documentation below describes the legacy implementation.
 > **⚠️ ApplyPilot** is the original open-source project, created by [Pickle-Pixel](https://github.com/Pickle-Pixel) and first published on GitHub on **February 17, 2026**. We are **not affiliated** with applypilot.app, useapplypilot.com, or any other product using the "ApplyPilot" name. These sites are **not associated with this project** and may misrepresent what they offer. If you're looking for the autonomous, open-source job application agent — you're in the right place.
 
 # ApplyPilot
@@ -33,7 +34,7 @@ pip install --no-deps python-jobspy    # separate install (broken numpy pin in m
 pip install pydantic tls-client requests markdownify regex  # jobspy runtime deps
 applypilot init          # one-time setup: resume, profile, preferences, API keys
 applypilot run           # discover > enrich > score > tailor > cover letters
-applypilot apply         # autonomous browser-driven submission
+applypilot apply --dry-run  # preview the manual application queue
 applypilot track         # scan Gmail for responses and surface action items
 ```
 
@@ -102,7 +103,6 @@ Each stage is independent. Run them all or pick what you need.
 |-----------|-------------|
 | Gmail OAuth (via Google Cloud) | Enables response tracking with `applypilot track` |
 | OpenAI API key | Fallback if Gemini rate limits are hit |
-| CapSolver API key | Solves CAPTCHAs during auto-apply (hCaptcha, reCAPTCHA, Turnstile) |
 
 > **Note:** python-jobspy is installed separately with `--no-deps` because it pins an exact numpy version in its metadata that conflicts with pip's resolver. It works fine at runtime.
 
@@ -227,7 +227,7 @@ applypilot qa import qa.yaml            # import edited answers
 
 ## Credentials Management
 
-Store job board usernames and passwords for ATS auto-login. Credentials are stored locally in SQLite and included in LLM prompts during the apply stage — see the [security section](#security--privacy--read-this-before-you-run) for implications.
+Store job board usernames and passwords for ATS auto-login. Legacy credentials may be stored in plaintext in local SQLite. Current prompt generation excludes those records — see the [security section](#security--privacy--read-this-before-you-run) for implications.
 
 ```bash
 applypilot creds list                           # list all saved credentials (passwords masked)
@@ -318,7 +318,7 @@ applypilot dashboard                     # generate and open HTML dashboard
 ### Apply
 
 ```bash
-applypilot apply                         # launch auto-apply (5 workers by default)
+applypilot apply --limit 10              # queue applications for manual review
 applypilot apply --workers 3             # parallel browser instances
 applypilot apply --min-score 9           # score floor for job selection
 applypilot apply --dry-run               # fill forms without submitting
@@ -397,7 +397,7 @@ None of this is uploaded to any ApplyPilot server. There is no ApplyPilot cloud.
 
 ### Passwords and credentials — be careful
 
-`profile.json` can include account passwords for job boards. These are stored in plaintext in the local SQLite database and are included verbatim in LLM prompts sent to external providers during the auto-apply stage.
+`profile.json` can include account passwords for job boards. Legacy versions included these in provider prompts. Current prompt generation excludes passwords. Existing local files and historic logs may still contain them.
 
 **Recommendations:**
 - Do not store your primary password for anything

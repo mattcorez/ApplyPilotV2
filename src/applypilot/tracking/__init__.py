@@ -400,7 +400,9 @@ def run_tracking(
     # 5. Read bodies only for LLM-needed emails
     llm_emails = [email for email, triage in triage_results if triage.classification == "llm_needed"]
 
-    if llm_emails:
+    if llm_emails and dry_run:
+        console.print(f"  {len(llm_emails)} ambiguous email(s) would need local classification.")
+    if llm_emails and not dry_run:
         console.print(f"  Reading {len(llm_emails)} email bodies for LLM classification...")
         try:
             bodies = asyncio.run(read_email_bodies([e["id"] for e in llm_emails]))
@@ -439,7 +441,7 @@ def run_tracking(
         from applypilot.tracking.gmail_client import apply_label_to_emails
         labeled_ids = [
             email["id"] for email, triage in triage_results
-            if triage.classification != "noise"
+            if triage.classification != "noise" and email_already_tracked(email["id"], conn)
         ]
         if labeled_ids:
             labeled_count = asyncio.run(apply_label_to_emails(labeled_ids))

@@ -97,6 +97,7 @@ def run(
         ),
     ),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Max jobs per stage (tailor/cover). Default: 20."),
+    score_limit: int = typer.Option(0, "--score-limit", min=0, help="Maximum jobs to score in sequential mode (0 is unlimited)."),
     workers: int = typer.Option(
         1, "--workers", "-w",
         help="Parallel threads for Workday/smart-extract stages. (JobSpy runs sequentially regardless.)",
@@ -142,7 +143,7 @@ def run(
             raise typer.Exit(code=1)
 
     # Resolve --source aliases
-    resolved_sources: list[str] | None = None
+    resolved_sources = ["greenhouse", "lever", "ashby"]
     if source:
         try:
             resolved_sources = resolve_source_names(source)
@@ -157,13 +158,18 @@ def run(
         raise typer.Exit(code=1)
 
     # Gate AI stages behind Tier 2
-    llm_stages = {"score", "tailor", "cover"}
-    if any(s in stage_list for s in llm_stages) or "all" in stage_list:
+    llm_stages = {"score", "cover", "all"}
+    if not dry_run and llm_stages.intersection(stage_list):
         from applypilot.config import check_tier
         check_tier(2, "AI scoring/tailoring")
 
+    if score_limit and stream:
+        console.print("--score-limit requires sequential mode.")
+        raise typer.Exit(code=2)
+
     result = run_pipeline(
         stages=stage_list,
+        score_limit=score_limit,
         min_score=min_score,
         max_age_days=max_age_days,
         limit=limit,
@@ -180,7 +186,7 @@ def run(
 
 @app.command()
 def apply(
-    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Max applications to submit."),
+    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum applications to queue for review."),
     workers: int = typer.Option(5, "--workers", "-w", help="Number of parallel browser workers."),
     min_score: int = typer.Option(
         config.DEFAULTS["min_score"], "--min-score",
@@ -197,11 +203,15 @@ def apply(
     max_score: Optional[int] = typer.Option(None, "--max-score", help="Maximum fit score for job selection (useful for testing on lower-score jobs)."),
     model: str = typer.Option("sonnet", "--model", "-m", help="Claude model name (sonnet | haiku | opus)."),
     continuous: bool = typer.Option(False, "--continuous", "-c", help="Run forever, polling for new jobs."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without submitting."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview the review batch without changing job records."),
     headless: bool = typer.Option(False, "--headless", help="Run browsers in headless mode."),
     url: Optional[str] = typer.Option(None, "--url", help="Apply to a specific job URL."),
     doc_format: str = typer.Option("docx", "--doc-format", help="Document format for resumes/cover letters: docx (default) or pdf."),
     gen: bool = typer.Option(False, "--gen", help="Generate prompt file for manual debugging instead of running."),
+    location: Optional[list[str]] = typer.Option(None, "--location", help="Accept locations containing this text. Repeatable."),
+    exclude_company: Optional[list[str]] = typer.Option(None, "--exclude-company", help="Exclude this exact company name. Repeatable."),
+    open_review: Optional[str] = typer.Option(None, "--open-review", help="Open this queued job URL in an isolated Chrome profile."),
+    receipt: Optional[str] = typer.Option(None, "--receipt", help="Receipt ID or short confirmation note for --mark-applied."),
     mark_applied: Optional[str] = typer.Option(None, "--mark-applied", help="Manually mark a job URL as applied."),
     fresh_sessions: bool = typer.Option(False, "--fresh-sessions", help="Refresh Chrome session cookies from your real profile before launching."),
     no_hitl: bool = typer.Option(False, "--no-hitl", help="Skip HITL waits: park needs_human jobs and move on. Use for overnight runs."),
@@ -213,17 +223,33 @@ def apply(
     sessions: bool = typer.Option(False, "--sessions", help="List saved ATS sessions."),
     clear_session: Optional[str] = typer.Option(None, "--clear-session", help="Clear a saved ATS session (e.g., workday)."),
 ) -> None:
-    """Launch auto-apply to submit job applications."""
+    """Prepare applications for manual review or manage existing records."""
     _bootstrap()
 
-    from applypilot.config import check_tier, PROFILE_PATH as _profile_path
     from applypilot.database import get_connection
+
+    if dry_run and any((open_review, mark_failed, reset_failed, reset_category, clear_session)):
+        console.print("Dry run cannot be combined with options that change records or sessions.")
+        raise typer.Exit(code=2)
 
     # --- Utility modes (no Chrome/Claude needed) ---
 
+    if open_review:
+        from applypilot.apply.review import open_in_isolated_browser
+        try:
+            open_in_isolated_browser(get_connection(), open_review)
+        except (OSError, ValueError) as exc:
+            console.print(str(exc), markup=False)
+            raise typer.Exit(code=2) from exc
+        console.print("Opened the queued job in its dedicated Chrome profile.")
+        return
+
     if mark_applied:
+        if dry_run or not receipt or not receipt.strip():
+            console.print("Recording an application requires --receipt and a normal (non-dry-run) invocation.")
+            raise typer.Exit(code=2)
         from applypilot.apply.launcher import mark_job
-        mark_job(mark_applied, "applied")
+        mark_job(mark_applied, "applied", reason=receipt.strip()[:200])
         console.print(f"[green]Marked as applied:[/green] {mark_applied}")
         return
 
@@ -270,93 +296,24 @@ def apply(
             console.print(f"[yellow]No session found for: {clear_session}[/yellow]")
         return
 
-    # --- Full apply mode ---
+    from applypilot.apply.review import prepare_review
 
-    # Validate --doc-format
-    from applypilot.scoring.pdf import VALID_DOC_FORMATS as _valid_fmts
-    if doc_format not in _valid_fmts:
-        console.print(f"[red]Invalid --doc-format:[/red] '{doc_format}'. Must be one of: {', '.join(_valid_fmts)}")
-        raise typer.Exit(code=1)
-
-    # Set doc format for apply workers
-    from applypilot.apply.launcher import set_doc_format
-    set_doc_format(doc_format)
-
-    # Check 1: Tier 3 required (Claude Code CLI + Chrome)
-    check_tier(3, "auto-apply")
-
-    # Check 2: Profile exists
-    if not _profile_path.exists():
-        console.print(
-            "[red]Profile not found.[/red]\n"
-            "Run [bold]applypilot init[/bold] to create your profile first."
+    if continuous or gen or fresh_sessions:
+        console.print("[red]Use a bounded review batch with --limit. Browser agents are paused pending validation.[/red]")
+        raise typer.Exit(code=2)
+    try:
+        selected = prepare_review(
+            get_connection(), dry_run=dry_run, limit=10 if limit is None else limit,
+            min_score=min_score, max_score=max_score, max_age_days=max_age_days, target_url=url,
+            locations=tuple(location or ()), excluded_companies=tuple(exclude_company or ()), doc_format=doc_format,
         )
-        raise typer.Exit(code=1)
-
-    # Check 3: Tailored resumes exist (skip for --gen with --url)
-    if not (gen and url):
-        conn = get_connection()
-        ready = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE tailored_resume_path IS NOT NULL AND applied_at IS NULL"
-        ).fetchone()[0]
-        if ready == 0:
-            console.print(
-                "[red]No tailored resumes ready.[/red]\n"
-                "Run [bold]applypilot run score tailor[/bold] first to prepare applications."
-            )
-            raise typer.Exit(code=1)
-
-    if gen:
-        from applypilot.apply.launcher import gen_prompt
-        target = url or ""
-        if not target:
-            console.print("[red]--gen requires --url to specify which job.[/red]")
-            raise typer.Exit(code=1)
-        prompt_file = gen_prompt(target, min_score=min_score, max_score=max_score, model=model)
-        if not prompt_file:
-            console.print("[red]No matching job found for that URL.[/red]")
-            raise typer.Exit(code=1)
-        mcp_path = _profile_path.parent / ".mcp-apply-0.json"
-        console.print(f"[green]Wrote prompt to:[/green] {prompt_file}")
-        console.print("\n[bold]Run manually:[/bold]")
-        console.print(
-            f"  claude --model {model} -p "
-            f"--mcp-config {mcp_path} "
-            f"--permission-mode bypassPermissions < {prompt_file}"
-        )
-        return
-
-    from applypilot.apply.launcher import main as apply_main
-
-    effective_limit = limit if limit is not None else 0
-
-    console.print("\n[bold blue]Launching Auto-Apply[/bold blue]")
-    console.print(f"  Limit:    {'unlimited' if continuous else effective_limit}")
-    console.print(f"  Workers:  {workers}")
-    console.print(f"  Model:    {model}")
-    console.print(f"  Headless: {headless}")
-    console.print(f"  Dry run:  {dry_run}")
-    if fresh_sessions:
-        console.print("  Sessions: [yellow]refreshing from real Chrome profile[/yellow]")
-    if url:
-        console.print(f"  Target:   {url}")
-    console.print()
-
-    apply_main(
-        limit=effective_limit,
-        target_url=url,
-        min_score=min_score,
-        max_age_days=max_age_days,
-        max_score=max_score,
-        headless=headless,
-        model=model,
-        dry_run=dry_run,
-        continuous=continuous,
-        workers=workers,
-        fresh_sessions=fresh_sessions,
-        no_hitl=no_hitl,
-        no_focus=no_focus,
-    )
+    except ValueError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=2) from exc
+    for job in selected:
+        console.print(f"{job['title']} | {job['application_url'] or job['url']}", markup=False)
+    action = "would enter" if dry_run else "entered"
+    console.print(f"{len(selected)} application(s) {action} the manual review queue.")
 
 
 @app.command()
@@ -601,15 +558,16 @@ def track(
     actions: bool = typer.Option(False, "--actions", "-a", help="Show pending action items."),
     ghosted_days: int = typer.Option(7, "--ghosted-days", help="Days before marking as ghosted."),
     limit: int = typer.Option(100, "--limit", "-l", help="Max emails to fetch."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Fetch + classify but don't write DB/files."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Read and triage Gmail metadata without classifying bodies or writing labels."),
     relabel: bool = typer.Option(False, "--relabel", help="Apply 'ap-track' label to all emails already in the DB (backfill)."),
     remap_stubs: bool = typer.Option(False, "--remap-stubs", help="Re-match emails under multi-company stubs to correct per-company jobs."),
 ) -> None:
     """Track application responses from Gmail."""
     _bootstrap()
 
-    from applypilot.config import check_tier
-    check_tier(2, "application tracking")
+    if dry_run and (relabel or remap_stubs):
+        console.print("Dry run cannot be combined with tracking mutations.")
+        raise typer.Exit(code=2)
 
     if setup:
         import asyncio

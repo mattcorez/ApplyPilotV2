@@ -2022,7 +2022,11 @@ def store_qa(question: str, answer: str, source: str = "agent",
             " field_type, options_json, ats_slug, job_url, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(question_key, answer_text) DO UPDATE SET "
-            "  updated_at = ?, ats_slug = COALESCE(excluded.ats_slug, ats_slug)",
+            "  updated_at = ?, ats_slug = COALESCE(excluded.ats_slug, ats_slug), "
+            "  answer_source = CASE "
+            "    WHEN excluded.answer_source = 'human' THEN 'human' "
+            "    WHEN excluded.answer_source = 'profile' AND answer_source <> 'human' THEN 'profile' "
+            "    ELSE answer_source END",
             (question, key, answer, source,
              field_type, options_json, ats_slug, job_url, now,
              now),
