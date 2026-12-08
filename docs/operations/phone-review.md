@@ -67,3 +67,34 @@ when you need the Mac's existing session. The live view has no submission or
 remote-control endpoints.
 
 [Private Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve)
+
+## Prefill a permitted Greenhouse application
+
+For a Greenhouse board where you have permission to automate filling, add its
+board slug to the following setting in `~/.applypilot/.env`. The board slug is
+the segment immediately before `/jobs/` in the external application URL.
+Separate multiple slugs with commas.
+
+```dotenv
+APPLYPILOT_PREFILL_GREENHOUSE_BOARDS=your-permitted-board
+```
+
+With Google Chrome installed, start the highest-scored eligible review from
+an interactive Mac Terminal:
+
+```bash
+.venv/bin/applypilot apply --prefill-next
+```
+
+Use `--prefill 'QUEUED_JOB_URL'` instead to select a specific job. The action
+runs in a temporary Chrome profile and fills recognized empty name, email
+and phone fields. It selects the existing tailored CV when it finds the
+supported file input. Check the attachment before submitting. Confirm the
+first and last names on the form, especially for compound names. Existing
+answers, short-form questions and other fields stay available for you to
+review. If the form is unsupported or verification stops the fill, complete
+it manually. Press Enter in Terminal only after finishing that window.
+
+Keep the Mac awake and use Chrome Remote Desktop if you want to continue
+from your phone. Use the existing `apply --mark-applied` command after
+receiving a receipt. This workflow has no automatic submit action.

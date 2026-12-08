@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Optional
 
 import typer
@@ -210,6 +211,8 @@ def apply(
     gen: bool = typer.Option(False, "--gen", help="Generate prompt file for manual debugging instead of running."),
     location: Optional[list[str]] = typer.Option(None, "--location", help="Accept locations containing this text. Repeatable."),
     exclude_company: Optional[list[str]] = typer.Option(None, "--exclude-company", help="Exclude this exact company name. Repeatable."),
+    prefill: Optional[str] = typer.Option(None, "--prefill", help="Fill a queued job on a permitted Greenhouse board."),
+    prefill_next: bool = typer.Option(False, "--prefill-next", help="Fill the highest-scoring queued job on a permitted board."),
     open_review: Optional[str] = typer.Option(None, "--open-review", help="Open this queued job URL in an isolated Chrome profile."),
     receipt: Optional[str] = typer.Option(None, "--receipt", help="Receipt ID or short confirmation note for --mark-applied."),
     mark_applied: Optional[str] = typer.Option(None, "--mark-applied", help="Manually mark a job URL as applied."),
@@ -228,11 +231,35 @@ def apply(
 
     from applypilot.database import get_connection
 
-    if dry_run and any((open_review, mark_failed, reset_failed, reset_category, clear_session)):
+    if dry_run and any((prefill, prefill_next, open_review, mark_failed, reset_failed, reset_category, clear_session)):
         console.print("Dry run cannot be combined with options that change records or sessions.")
         raise typer.Exit(code=2)
 
     # --- Utility modes (no Chrome/Claude needed) ---
+
+    if prefill or prefill_next:
+        from playwright.sync_api import Error as BrowserError
+
+        from applypilot.apply.prefill import prefill_review
+
+        if not sys.stdin.isatty() or (prefill and prefill_next):
+            console.print("Use one prefill option from an interactive Terminal.")
+            raise typer.Exit(code=2)
+        try:
+            with prefill_review(get_connection(), prefill, doc_format) as filled:
+                if filled:
+                    console.print(f"Prepared {', '.join(filled)}. Verify every field and that the CV is attached.")
+                else:
+                    console.print("Could not verify the prefilled fields. Check the open browser or use --open-review.")
+                console.print("Complete screening and verification in Chrome. Submit there after reviewing the form.")
+                try:
+                    input("Press Enter here when you are done with this window. ")
+                except (EOFError, KeyboardInterrupt):
+                    pass
+        except (OSError, ValueError, BrowserError) as exc:
+            console.print(str(exc), markup=False)
+            raise typer.Exit(code=2) from exc
+        return
 
     if open_review:
         from applypilot.apply.review import open_in_isolated_browser
